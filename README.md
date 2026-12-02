@@ -1,18 +1,18 @@
 # claude-qq-channel
 
-QQ Bot channel plugin for [Claude Code](https://docs.anthropic.com/en/docs/claude-code) — 将 QQ 私聊消息桥接到 Claude Code 会话，支持双向对话、文件附件和完整的访问控制。
+QQ Bot channel plugin for [Claude Code](https://docs.anthropic.com/en/docs/claude-code) — 将 QQ 私聊和群聊 @ 消息桥接到 Claude Code 会话，支持双向对话、文件附件和完整的访问控制。
 
 ## 工作原理
 
 ```
-QQ 用户 ──私聊──▶ QQ 开放平台 ──WebSocket──▶ channel server ──stdio──▶ Claude Code
-                                                     ◀── reply tool ──
+QQ 用户 ──私聊 / 群 @──▶ QQ 开放平台 ──WebSocket──▶ channel server ──stdio──▶ Claude Code
+                                                          ◀── reply tool ──
 ```
 
 - channel server 作为 MCP 子进程由 Claude Code 启动，通过 WebSocket 连接 QQ 开放平台网关
-- 收到私聊消息后，经白名单校验，以 `<channel>` 事件推送到 Claude Code 会话
-- Claude 通过 `reply` tool 回复，消息经 QQ Bot API 发回给用户
-- 仅支持 C2C（单聊），不支持群聊
+- 收到私聊或群 @ 消息后，经白名单校验，以 `<channel>` 事件推送到 Claude Code 会话
+- Claude 通过 `reply` tool 回复，消息经 QQ Bot API 发回给用户或群
+- 支持 C2C（单聊）和群聊 `GROUP_AT_MESSAGE_CREATE`（仅 @ 机器人时触发）
 
 ## 前置条件
 
@@ -71,7 +71,7 @@ claude --dangerously-load-development-channels plugin:qqbot@claude-qq-channel
 
 ## 配对与访问控制
 
-channel 采用白名单机制保护：只有经过配对批准的 QQ 用户才能向 Claude 发送消息。
+channel 采用白名单机制保护：只有经过配对批准的 QQ 用户、以及显式放行的群才能向 Claude 发送消息。
 
 ### 访问管理命令
 
@@ -83,6 +83,10 @@ channel 采用白名单机制保护：只有经过配对批准的 QQ 用户才�
 | `/qqbot:access allow <openid>` | 手动添加用户到白名单 |
 | `/qqbot:access remove <openid>` | 从白名单移除用户 |
 | `/qqbot:access policy <mode>` | 设置策略：`pairing`、`allowlist`、`disabled` |
+| `/qqbot:access group allow <id>` | 放行群（`group_openid` 或已建立 alias 的群号） |
+| `/qqbot:access group remove <id>` | 移除群白名单 |
+| `/qqbot:access group policy <mode>` | 设置群策略：`allowlist`、`disabled` |
+| `/qqbot:access group alias <openid> <群号>` | 把 `group_openid` 映射到可见群号 |
 
 ### DM 策略说明
 
@@ -92,11 +96,29 @@ channel 采用白名单机制保护：只有经过配对批准的 QQ 用户才�
 | `allowlist` | 仅白名单中的用户可发消息，其他人静默丢弃。**推荐的长期策略** |
 | `disabled` | 所有消息静默丢弃 |
 
+## 群聊
+
+把 Bot 拉进群后，只有 **@ 机器人** 的消息（`GROUP_AT_MESSAGE_CREATE`）会进入 Claude。群事件只带 `group_openid`，不带可见群号；Bot 被拉进群或收到未放行群的消息时，channel 日志会打印 `group_openid`。
+
+在 `~/.claude/channels/qqbot/access.json` 中放行：
+
+```json
+{
+  "groups": {
+    "policy": "allowlist",
+    "allowFrom": ["<group_openid>"],
+    "aliases": { "<group_openid>": "1044703529" }
+  }
+}
+```
+
+`aliases` 是可选的 `group_openid -> 群号` 映射；建立后 `allowFrom` 写群号也能匹配。未放行的群消息静默丢弃，不推给 Claude。群会话没有配对流程。
+
 ## 提供给 Claude 的工具
 
 | 工具 | 用途 |
 |---|---|
-| `reply` | 回复 QQ 消息。传入 `chat_id` + `text`，可选 `msg_id`（被动回复）和 `files`（绝对路径，附件）。长文本自动分段（单条上限 2000 字符），支持图片和文件附件，单文件上限 50MB。 |
+| `reply` | 回复 QQ 消息。传入 `chat_id` + `text`，群消息再加 `chat_type: "group"`（`chat_id` 用 `group_openid`）。可选 `msg_id`（被动回复）和 `files`（绝对路径，附件）。长文本自动分段（单条上限 2000 字符），支持图片和文件附件；私聊单文件上限 50MB，群文件上限 5MB。 |
 | `download_attachment` | 下载 QQ 消息中的附件到 `~/.claude/channels/qqbot/inbox/`。当 `<channel>` 标签包含 `attachment_count` 时使用。 |
 
 收到消息时自动发送输入状态提示。
@@ -112,14 +134,14 @@ channel 采用白名单机制保护：只有经过配对批准的 QQ 用户才�
 | 文件 | 说明 |
 |---|---|
 | `.env` | Bot 凭证（`QQBOT_CREDENTIALS=AppID:AppSecret`） |
-| `access.json` | 访问控制状态：策略、白名单、待配对列表 |
+| `access.json` | 访问控制状态：DM 策略/白名单/待配对、群策略/白名单/别名 |
 | `session.json` | WebSocket session 信息（用于断线恢复） |
 | `inbox/` | 下载的附件文件 |
 | `approved/` | 配对批准标记（channel server 轮询后自动清理） |
 
 ## 安全注意事项
 
-- **白名单是必须的**：未配对的用户无法向 Claude 注入任何内容。始终在完成配对后切换到 `allowlist` 策略
+- **白名单是必须的**：未配对的用户、未放行的群无法向 Claude 注入任何内容。始终在完成配对后切换到 `allowlist` 策略；群消息同样来自不可信成员，放行群即代表接受该群所有成员的输入
 - **配对码不可自动批准**：即使只有一个待配对请求，也必须由用户在终端中手动输入配对码确认。这防止通过 channel 消息进行 prompt injection 来自动批准攻击者
 - **凭证安全**：`.env` 文件权限为 600，仅当前用户可读。不要将凭证提交到版本控制
 - **附件保护**：`reply` tool 禁止发送 channel 状态目录中的文件（`inbox/` 除外），防止泄露 `access.json` 等敏感信息

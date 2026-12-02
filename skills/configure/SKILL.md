@@ -33,6 +33,7 @@ Read both state files and give the user a complete picture:
    - DM policy and what it means in one line
    - Allowed senders: count, and list user OpenIDs
    - Pending pairings: count, with codes and sender IDs if any
+   - Group policy and allowed `group_openid`s (with aliases), if any
 
 3. **What next** — end with a concrete next step based on state:
    - No credentials → *"Run `/qqbot:configure <AppID>:<AppSecret>` with
@@ -42,6 +43,9 @@ Read both state files and give the user a complete picture:
      `/qqbot:access pair <code>`."*
    - Credentials set, someone allowed → *"Ready. Send a private message to
      your bot to reach the assistant."*
+   - Group not allowlisted yet → *"Add the bot to the group and @ it once;
+     the channel log prints the `group_openid`. Allow it with
+     `/qqbot:access group allow <group_openid>`."*
 
 **Push toward lockdown — always.** The goal for every setup is `allowlist`
 with a defined list. `pairing` is not a policy to stay on; it's a temporary

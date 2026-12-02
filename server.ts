@@ -7,7 +7,7 @@
  * /qqbot:access skill.
  *
  * QQ Bot uses OAuth2 Client Credentials for auth and WebSocket for the
- * event gateway. C2C (private chat) only.
+ * event gateway. Supports C2C (private chat) and group @-mentions.
  */
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
@@ -19,7 +19,7 @@ import {
 import WebSocket from 'ws'
 import { randomBytes } from 'crypto'
 import {
-  readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync,
+  readFileSync, writeFileSync, appendFileSync, mkdirSync, readdirSync, rmSync,
   statSync, renameSync, realpathSync,
 } from 'fs'
 import { homedir } from 'os'
@@ -40,6 +40,7 @@ const TOKEN_URL = 'https://bots.qq.com/app/getAppAccessToken'
 const INTENTS_GROUP_AND_C2C = 1 << 25
 const MAX_CHUNK_LIMIT = 2000
 const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
+const MAX_GROUP_UPLOAD_BYTES = 5 * 1024 * 1024 // file_data limit on /v2/groups/{openid}/files
 const RECONNECT_DELAYS = [1000, 2000, 5000, 10000, 30000, 60000]
 const MAX_RECONNECT_ATTEMPTS = 50
 const SESSION_EXPIRE_MS = 5 * 60 * 1000 // 5 min — QQ resume window
@@ -132,8 +133,11 @@ async function apiRequest<T = unknown>(
   return data
 }
 
+// msg_seq must be unique per msg_id — keep it monotonic within this process.
+let msgSeqCounter = Date.now() % 1000000
 function getNextMsgSeq(): number {
-  return (Date.now() % 100000000 ^ Math.floor(Math.random() * 65536)) % 65536
+  msgSeqCounter = (msgSeqCounter % 1000000) + 1
+  return msgSeqCounter
 }
 
 // ─── Access control ──────────────────────────────────────────────────────────
@@ -146,24 +150,44 @@ type PendingEntry = {
   replies: number
 }
 
+type GroupAccess = {
+  policy: 'allowlist' | 'disabled'
+  // Entries are group_openid values (or group numbers when aliased).
+  allowFrom: string[]
+  // group_openid -> human-friendly group number (e.g. "1044703529").
+  aliases: Record<string, string>
+}
+
 type Access = {
   dmPolicy: 'pairing' | 'allowlist' | 'disabled'
   allowFrom: string[]
   pending: Record<string, PendingEntry>
+  groups: GroupAccess
 }
 
 function defaultAccess(): Access {
-  return { dmPolicy: 'pairing', allowFrom: [], pending: {} }
+  return {
+    dmPolicy: 'pairing',
+    allowFrom: [],
+    pending: {},
+    groups: { policy: 'allowlist', allowFrom: [], aliases: {} },
+  }
 }
 
 function readAccessFile(): Access {
   try {
     const raw = readFileSync(ACCESS_FILE, 'utf8')
     const parsed = JSON.parse(raw) as Partial<Access>
+    const groups = parsed.groups as Partial<GroupAccess> | undefined
     return {
       dmPolicy: parsed.dmPolicy ?? 'pairing',
       allowFrom: parsed.allowFrom ?? [],
       pending: parsed.pending ?? {},
+      groups: {
+        policy: groups?.policy === 'disabled' ? 'disabled' : 'allowlist',
+        allowFrom: Array.isArray(groups?.allowFrom) ? groups.allowFrom : [],
+        aliases: groups?.aliases && typeof groups.aliases === 'object' ? groups.aliases : {},
+      },
     }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return defaultAccess()
@@ -199,6 +223,46 @@ function assertAllowedChat(chat_id: string): void {
   if (access.allowFrom.includes(chat_id)) return
   throw new Error(`chat ${chat_id} is not allowlisted — add via /qqbot:access`)
 }
+
+// Group events only carry group_openid. group_id may appear on some payloads;
+// aliases let a hand-edited access.json allowlist a group by its visible number.
+function groupCandidates(access: Access, groupOpenId: string, groupId?: string): string[] {
+  const out = [groupOpenId]
+  if (groupId) out.push(groupId)
+  const alias = access.groups.aliases[groupOpenId]
+  if (alias) out.push(alias)
+  return out
+}
+
+function isGroupAllowed(groupOpenId: string, groupId?: string): boolean {
+  const access = loadAccess()
+  if (access.groups.policy === 'disabled') return false
+  return groupCandidates(access, groupOpenId, groupId)
+    .some(c => access.groups.allowFrom.includes(c))
+}
+
+function isGroupChatAllowed(chat_id: string): boolean {
+  const access = loadAccess()
+  if (access.groups.policy === 'disabled') return false
+  const alias = access.groups.aliases[chat_id]
+  return (
+    access.groups.allowFrom.includes(chat_id) ||
+    (!!alias && access.groups.allowFrom.includes(alias))
+  )
+}
+
+function assertAllowedGroupChat(chat_id: string): void {
+  if (isGroupChatAllowed(chat_id)) return
+  const access = loadAccess()
+  if (access.groups.policy === 'disabled') {
+    throw new Error(`group chat ${chat_id} is disabled — change groups.policy via /qqbot:access`)
+  }
+  throw new Error(`group chat ${chat_id} is not allowlisted — add via /qqbot:access`)
+}
+
+// Group chats seen this process. Lets reply fall back to the group API when
+// chat_type was omitted by an older caller, while chat_type="dm" still wins.
+const knownGroupChats = new Set<string>()
 
 // reply's files param — block sending channel state files (except inbox/).
 function assertSendable(f: string): void {
@@ -360,9 +424,10 @@ const mcp = new Server(
     capabilities: { tools: {}, experimental: { 'claude/channel': {} } },
     instructions: [
       'Messages from QQ arrive as <channel source="qqbot" chat_id="..." message_id="..." user="..." ts="...">.',
+      'Group @-mentions also carry chat_type="group": chat_id is the group_openid, user is the member_openid, and the message is visible to the whole group.',
       'The sender reads QQ, not this session. Anything you want them to see must go through the reply tool.',
       '',
-      'Reply with the reply tool — pass chat_id back. Pass msg_id to associate the reply with the original message.',
+      'Reply with the reply tool — pass chat_id back, plus chat_type="group" when the inbound tag says chat_type="group". Pass msg_id to associate the reply with the original message.',
       'reply accepts file paths (files: ["/abs/path.png"]) for image and file attachments.',
       '',
       'If the tag has attachment_count, call download_attachment(message_id) to fetch them. They are images or files the sender attached.',
@@ -379,11 +444,16 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: 'reply',
       description:
-        'Reply on QQ. Pass chat_id from the inbound message. Optionally pass msg_id (message_id from the inbound tag) for passive reply, and files (absolute paths) to attach images or documents.',
+        'Reply on QQ. Pass chat_id from the inbound message. For group @-mentions, also pass chat_type="group" and use the group_openid as chat_id. Optionally pass msg_id (message_id from the inbound tag) for passive reply, and files (absolute paths) to attach images or documents.',
       inputSchema: {
         type: 'object',
         properties: {
-          chat_id: { type: 'string', description: 'user_openid from the inbound message' },
+          chat_id: { type: 'string', description: 'user_openid (DM) or group_openid (group) from the inbound message' },
+          chat_type: {
+            type: 'string',
+            enum: ['dm', 'group'],
+            description: 'Chat type from the inbound <channel> tag. Use "group" for group messages; defaults to DM.',
+          },
           text: { type: 'string', description: 'Reply text content' },
           msg_id: {
             type: 'string',
@@ -419,17 +489,41 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
     switch (req.params.name) {
       case 'reply': {
         const chat_id = args.chat_id as string
+        const chat_type = args.chat_type as string | undefined
         const text = args.text as string
         const msg_id = args.msg_id as string | undefined
         const files = (args.files as string[] | undefined) ?? []
 
-        assertAllowedChat(chat_id)
+        let isGroup =
+          chat_type === 'group' ||
+          (chat_type !== 'dm' && knownGroupChats.has(chat_id))
+
+        if (isGroup) {
+          assertAllowedGroupChat(chat_id)
+        } else {
+          try {
+            assertAllowedChat(chat_id)
+          } catch (err) {
+            // chat_type may be absent if the inbound meta attribute was lost.
+            // If the chat is an allowlisted group, route to the group API.
+            if (chat_type == null && isGroupChatAllowed(chat_id)) isGroup = true
+            else throw err
+          }
+        }
+
+        const messagesPath = isGroup
+          ? `/v2/groups/${chat_id}/messages`
+          : `/v2/users/${chat_id}/messages`
+        const uploadsPath = isGroup
+          ? `/v2/groups/${chat_id}/files`
+          : `/v2/users/${chat_id}/files`
+        const maxUploadBytes = isGroup ? MAX_GROUP_UPLOAD_BYTES : MAX_ATTACHMENT_BYTES
 
         for (const f of files) {
           assertSendable(f)
           const st = statSync(f)
-          if (st.size > MAX_ATTACHMENT_BYTES) {
-            throw new Error(`file too large: ${f} (${(st.size / 1024 / 1024).toFixed(1)}MB, max 50MB)`)
+          if (st.size > maxUploadBytes) {
+            throw new Error(`file too large: ${f} (${(st.size / 1024 / 1024).toFixed(1)}MB, max ${(maxUploadBytes / 1024 / 1024).toFixed(0)}MB)`)
           }
         }
 
@@ -444,7 +538,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
             msg_seq: getNextMsgSeq(),
           }
           if (msg_id) body.msg_id = msg_id
-          const result = await apiRequest<{ id: string }>('POST', `/v2/users/${chat_id}/messages`, body)
+          const result = await apiRequest<{ id: string }>('POST', messagesPath, body)
           sentIds.push(result.id)
         }
 
@@ -463,7 +557,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           if (!isImage) uploadBody.file_name = basename(f)
 
           const upload = await apiRequest<{ file_info: string }>(
-            'POST', `/v2/users/${chat_id}/files`, uploadBody,
+            'POST', uploadsPath, uploadBody,
           )
 
           const mediaBody: Record<string, unknown> = {
@@ -474,7 +568,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           if (msg_id) mediaBody.msg_id = msg_id
 
           const result = await apiRequest<{ id: string }>(
-            'POST', `/v2/users/${chat_id}/messages`, mediaBody,
+            'POST', messagesPath, mediaBody,
           )
           sentIds.push(result.id)
         }
@@ -709,6 +803,38 @@ function handleDispatch(type: string, data: any): void {
       handleC2CMessage(data)
       break
     }
+
+    case 'GROUP_AT_MESSAGE_CREATE':
+    case 'GROUP_MESSAGE_CREATE': {
+      // 前者是 @ 消息；后者是群内全量消息（需要 bot 有全量消息权限）。
+      handleGroupMessage(data).catch(err => log(`group message handler failed: ${err}`))
+      break
+    }
+
+    case 'GROUP_ADD_ROBOT': {
+      log(
+        `added to group ${data?.group_openid ?? '?'}` +
+        `${data?.group_id ? ` (group_id ${data.group_id})` : ''}` +
+        ` by ${data?.op_member_openid ?? '?'}` +
+        ` — allowlist it under groups.allowFrom in access.json`,
+      )
+      break
+    }
+
+    case 'GROUP_DEL_ROBOT': {
+      log(
+        `removed from group ${data?.group_openid ?? '?'}` +
+        `${data?.group_id ? ` (group_id ${data.group_id})` : ''}` +
+        ` by ${data?.op_member_openid ?? '?'}`,
+      )
+      if (data?.group_openid) knownGroupChats.delete(data.group_openid)
+      break
+    }
+
+    default: {
+      if (type.startsWith('GROUP_')) log(`unhandled group event ${type}`)
+      break
+    }
   }
 }
 
@@ -787,6 +913,118 @@ async function handleC2CMessage(event: C2CMessageEvent): Promise<void> {
       },
     },
   })
+}
+
+// ─── Group message handling ──────────────────────────────────────────────────
+
+interface GroupMessageEvent {
+  id: string
+  content: string
+  group_openid?: string
+  group_id?: string
+  author?: {
+    id?: string
+    member_openid?: string
+    user_openid?: string
+  }
+  timestamp: string
+  attachments?: Array<{
+    content_type: string
+    url: string
+    filename?: string
+  }>
+}
+
+// QQ may push the same event more than once; don't forward duplicates.
+const GROUP_DEDUPE_MS = 10 * 60 * 1000
+const seenGroupMessages = new Map<string, number>()
+
+function isDuplicateGroupMessage(id: string | undefined): boolean {
+  if (!id) return false
+  const now = Date.now()
+  const seenAt = seenGroupMessages.get(id)
+  if (seenAt !== undefined && now - seenAt < GROUP_DEDUPE_MS) return true
+
+  seenGroupMessages.set(id, now)
+  if (seenGroupMessages.size > 1000) {
+    for (const [mid, ts] of seenGroupMessages) {
+      if (now - ts >= GROUP_DEDUPE_MS) seenGroupMessages.delete(mid)
+    }
+    if (seenGroupMessages.size > 1000) {
+      const keys = [...seenGroupMessages.keys()]
+      for (let i = 0; i < keys.length / 2; i++) seenGroupMessages.delete(keys[i])
+    }
+  }
+  return false
+}
+
+async function handleGroupMessage(event: GroupMessageEvent): Promise<void> {
+  const groupOpenId = event.group_openid || event.group_id
+  if (!groupOpenId) {
+    log('group message has no group_openid/group_id — ignored')
+    return
+  }
+
+  if (isDuplicateGroupMessage(event.id)) return
+
+  if (!isGroupAllowed(groupOpenId, event.group_id)) {
+    log(
+      `group message from unallowlisted group_openid=${groupOpenId}` +
+      `${event.group_id ? ` group_id=${event.group_id}` : ''}` +
+      ` — add it to groups.allowFrom in access.json`,
+    )
+    // 留痕：未放行群的 openid 也记下来，方便直接填白名单
+    try {
+      appendFileSync(
+        join(STATE_DIR, 'seen-groups.log'),
+        `${new Date().toISOString()}\t${groupOpenId}${event.group_id ? `\tgroup_id=${event.group_id}` : ''}\n`,
+      )
+    } catch {}
+    return
+  }
+
+  knownGroupChats.add(groupOpenId)
+
+  const senderOpenId =
+    event.author?.member_openid ??
+    event.author?.user_openid ??
+    event.author?.id ??
+    'unknown'
+
+  // Cache attachments for lazy download
+  const atts: string[] = []
+  if (event.attachments?.length) {
+    attachmentCache.set(event.id, event.attachments.map(a => ({
+      url: a.url,
+      content_type: a.content_type,
+      filename: a.filename ?? 'unnamed',
+    })))
+    for (const att of event.attachments) {
+      const name = (att.filename ?? 'unnamed').replace(/[\[\]\r\n;]/g, '_')
+      atts.push(`${name} (${att.content_type})`)
+    }
+  }
+
+  const content = event.content || (atts.length > 0 ? '(attachment)' : '')
+
+  void mcp.notification({
+    method: 'notifications/claude/channel',
+    params: {
+      content,
+      meta: {
+        chat_id: groupOpenId,
+        chat_type: 'group',
+        message_id: event.id,
+        user: senderOpenId,
+        ts: event.timestamp,
+        ...(event.group_id ? { group_id: event.group_id } : {}),
+        ...(atts.length > 0 ? {
+          attachment_count: String(atts.length),
+          attachments: atts.join('; '),
+        } : {}),
+      },
+    },
+  }).catch(err => log(`failed to forward group message: ${err}`))
 }
 
 // ─── Start ───────────────────────────────────────────────────────────────────
