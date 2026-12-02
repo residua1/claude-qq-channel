@@ -75,26 +75,26 @@ channel 采用白名单机制保护：只有经过配对批准的 QQ 用户、�
 
 ### 访问管理命令
 
-| 命令 | 说明 |
-|---|---|
-| `/qqbot:access` | 查看当前状态：策略、白名单、待配对列表 |
-| `/qqbot:access pair <code>` | 批准配对请求 |
-| `/qqbot:access deny <code>` | 拒绝配对请求 |
-| `/qqbot:access allow <openid>` | 手动添加用户到白名单 |
-| `/qqbot:access remove <openid>` | 从白名单移除用户 |
-| `/qqbot:access policy <mode>` | 设置策略：`pairing`、`allowlist`、`disabled` |
-| `/qqbot:access group allow <id>` | 放行群（`group_openid` 或已建立 alias 的群号） |
-| `/qqbot:access group remove <id>` | 移除群白名单 |
-| `/qqbot:access group policy <mode>` | 设置群策略：`allowlist`、`disabled` |
-| `/qqbot:access group alias <openid> <群号>` | 把 `group_openid` 映射到可见群号 |
+| 命令                                        | 说明                                           |
+| ------------------------------------------- | ---------------------------------------------- |
+| `/qqbot:access`                             | 查看当前状态：策略、白名单、待配对列表         |
+| `/qqbot:access pair <code>`                 | 批准配对请求                                   |
+| `/qqbot:access deny <code>`                 | 拒绝配对请求                                   |
+| `/qqbot:access allow <openid>`              | 手动添加用户到白名单                           |
+| `/qqbot:access remove <openid>`             | 从白名单移除用户                               |
+| `/qqbot:access policy <mode>`               | 设置策略：`pairing`、`allowlist`、`disabled`   |
+| `/qqbot:access group allow <id>`            | 放行群（`group_openid` 或已建立 alias 的群号） |
+| `/qqbot:access group remove <id>`           | 移除群白名单                                   |
+| `/qqbot:access group policy <mode>`         | 设置群策略：`allowlist`、`disabled`            |
+| `/qqbot:access group alias <openid> <群号>` | 把 `group_openid` 映射到可见群号               |
 
 ### DM 策略说明
 
-| 策略 | 行为 |
-|---|---|
-| `pairing`（默认） | 未知用户发消息会收到配对码，等待终端批准。适合初始设置阶段 |
-| `allowlist` | 仅白名单中的用户可发消息，其他人静默丢弃。**推荐的长期策略** |
-| `disabled` | 所有消息静默丢弃 |
+| 策略              | 行为                                                         |
+| ----------------- | ------------------------------------------------------------ |
+| `pairing`（默认） | 未知用户发消息会收到配对码，等待终端批准。适合初始设置阶段   |
+| `allowlist`       | 仅白名单中的用户可发消息，其他人静默丢弃。**推荐的长期策略** |
+| `disabled`        | 所有消息静默丢弃                                             |
 
 ## 群聊
 
@@ -116,10 +116,10 @@ channel 采用白名单机制保护：只有经过配对批准的 QQ 用户、�
 
 ## 提供给 Claude 的工具
 
-| 工具 | 用途 |
-|---|---|
-| `reply` | 回复 QQ 消息。传入 `chat_id` + `text`，群消息再加 `chat_type: "group"`（`chat_id` 用 `group_openid`）。可选 `msg_id`（被动回复）和 `files`（绝对路径，附件）。长文本自动分段（单条上限 2000 字符），支持图片和文件附件；私聊单文件上限 50MB，群文件上限 5MB。 |
-| `download_attachment` | 下载 QQ 消息中的附件到 `~/.claude/channels/qqbot/inbox/`。当 `<channel>` 标签包含 `attachment_count` 时使用。 |
+| 工具                  | 用途                                                                                                                                                                                                                                                          |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reply`               | 回复 QQ 消息。传入 `chat_id` + `text`，群消息再加 `chat_type: "group"`（`chat_id` 用 `group_openid`）。可选 `msg_id`（被动回复）和 `files`（绝对路径，附件）。长文本自动分段（单条上限 2000 字符），支持图片和文件附件；私聊单文件上限 50MB，群文件上限 5MB。 |
+| `download_attachment` | 下载 QQ 消息中的附件到 `~/.claude/channels/qqbot/inbox/`。当 `<channel>` 标签包含 `attachment_count` 时使用。                                                                                                                                                 |
 
 收到消息时自动发送输入状态提示。
 
@@ -131,13 +131,13 @@ channel 采用白名单机制保护：只有经过配对批准的 QQ 用户、�
 
 所有状态文件位于 `~/.claude/channels/qqbot/`：
 
-| 文件 | 说明 |
-|---|---|
-| `.env` | Bot 凭证（`QQBOT_CREDENTIALS=AppID:AppSecret`） |
-| `access.json` | 访问控制状态：DM 策略/白名单/待配对、群策略/白名单/别名 |
-| `session.json` | WebSocket session 信息（用于断线恢复） |
-| `inbox/` | 下载的附件文件 |
-| `approved/` | 配对批准标记（channel server 轮询后自动清理） |
+| 文件           | 说明                                                    |
+| -------------- | ------------------------------------------------------- |
+| `.env`         | Bot 凭证（`QQBOT_CREDENTIALS=AppID:AppSecret`）         |
+| `access.json`  | 访问控制状态：DM 策略/白名单/待配对、群策略/白名单/别名 |
+| `session.json` | WebSocket session 信息（用于断线恢复）                  |
+| `inbox/`       | 下载的附件文件                                          |
+| `approved/`    | 配对批准标记（channel server 轮询后自动清理）           |
 
 ## 安全注意事项
 

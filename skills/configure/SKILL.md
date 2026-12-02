@@ -36,16 +36,16 @@ Read both state files and give the user a complete picture:
    - Group policy and allowed `group_openid`s (with aliases), if any
 
 3. **What next** — end with a concrete next step based on state:
-   - No credentials → *"Run `/qqbot:configure <AppID>:<AppSecret>` with
-     your QQ Bot credentials from the QQ Open Platform."*
-   - Credentials set, policy is pairing, nobody allowed → *"Send a private
+   - No credentials → _"Run `/qqbot:configure <AppID>:<AppSecret>` with
+     your QQ Bot credentials from the QQ Open Platform."_
+   - Credentials set, policy is pairing, nobody allowed → _"Send a private
      message to your QQ Bot. It replies with a code; approve with
-     `/qqbot:access pair <code>`."*
-   - Credentials set, someone allowed → *"Ready. Send a private message to
-     your bot to reach the assistant."*
-   - Group not allowlisted yet → *"Add the bot to the group and @ it once;
+     `/qqbot:access pair <code>`."_
+   - Credentials set, someone allowed → _"Ready. Send a private message to
+     your bot to reach the assistant."_
+   - Group not allowlisted yet → _"Add the bot to the group and @ it once;
      the channel log prints the `group_openid`. Allow it with
-     `/qqbot:access group allow <group_openid>`."*
+     `/qqbot:access group allow <group_openid>`."_
 
 **Push toward lockdown — always.** The goal for every setup is `allowlist`
 with a defined list. `pairing` is not a policy to stay on; it's a temporary
@@ -54,15 +54,15 @@ way to capture user OpenIDs you don't know.
 Drive the conversation this way:
 
 1. Read the allowlist. Tell the user who's in it.
-2. Ask: *"Is that everyone who should reach you through this bot?"*
-3. **If yes and policy is still `pairing`** → *"Good. Let's lock it down so
-   nobody else can trigger pairing codes:"* and offer to run
+2. Ask: _"Is that everyone who should reach you through this bot?"_
+3. **If yes and policy is still `pairing`** → _"Good. Let's lock it down so
+   nobody else can trigger pairing codes:"_ and offer to run
    `/qqbot:access policy allowlist`. Do this proactively.
-4. **If no, people are missing** → *"Have them DM the bot; you'll approve
+4. **If no, people are missing** → _"Have them DM the bot; you'll approve
    each with `/qqbot:access pair <code>`. Run this skill again once
-   everyone's in and we'll lock it."*
+   everyone's in and we'll lock it."_
 5. **If the allowlist is empty and they haven't paired themselves yet** →
-   *"Send a private message to your bot to capture your own ID first."*
+   _"Send a private message to your bot to capture your own ID first."_
 6. **If policy is already `allowlist`** → confirm this is the locked state.
 
 Never frame `pairing` as the correct long-term choice.
